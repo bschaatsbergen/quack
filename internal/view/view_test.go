@@ -139,7 +139,7 @@ func TestHumanHelpColorsDuck(t *testing.T) {
 
 func TestHumanHelpColorsHeadings(t *testing.T) {
 	h, stdout, _ := colored()
-	h.Help("usage: quack\nflags:\nexit status: 0\n")
+	h.Help("usage: quack\nflags:\nexit status:\n  0  every target is PQC\n")
 	for _, heading := range []string{"usage:", "flags:", "exit status:"} {
 		assert.Contains(t, stdout.String(), "\x1b[1;33m"+heading+"\x1b[0m")
 	}

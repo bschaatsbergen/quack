@@ -40,7 +40,10 @@ flags:
 
 Flags may appear before or after targets; -- ends flag parsing.
 
-exit status: 0 all PQC, 1 some not PQC, 2 some failed
+exit status:
+  0  every target is PQC
+  1  at least one target is not PQC
+  2  at least one target could not be checked
 `
 
 // version is set at release time with -ldflags "-X main.version=..."
