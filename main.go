@@ -12,6 +12,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -33,6 +34,7 @@ A target is a URL, host, host:port, or IP (port defaults to 443).
 flags:
   -k            skip certificate verification (needed for most bare IPs)
   -t duration   per-handshake timeout (default 5s)
+  -c n          check at most n targets at once (default 16)
   -json         print everything as JSON lines
   -debug        log every step of each check to stderr
   -version      print the version and exit
@@ -64,6 +66,7 @@ func buildVersion() string {
 // config is the parsed command line
 type config struct {
 	probe.Options
+	limit   int // concurrent checks
 	json    bool
 	debug   bool
 	help    bool
@@ -111,16 +114,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	log := v.Logger(cfg.debug)
 	log.Debug("starting", "version", buildVersion(), "go", runtime.Version(),
-		"targets", cfg.targets, "timeout", cfg.Timeout, "insecure", cfg.Insecure, "json", cfg.json)
+		"targets", cfg.targets, "timeout", cfg.Timeout, "insecure", cfg.Insecure,
+		"limit", cfg.limit, "json", cfg.json)
 
-	results := make([]probe.Result, len(cfg.targets))
-	var wg sync.WaitGroup
-	for i, target := range cfg.targets {
+	results := checkAll(ctx, cfg.targets, cfg.limit, func(target string) probe.Result {
 		opts := cfg.Options
 		opts.Log = log.With("target", target)
-		wg.Go(func() { results[i] = probe.Check(ctx, target, opts) })
-	}
-	wg.Wait()
+		return probe.Check(ctx, target, opts)
+	})
 
 	code := 0
 	for _, r := range results {
@@ -133,6 +134,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return code
+}
+
+// checkAll runs check on every target with at most limit checks in flight,
+// and returns the results in target order
+func checkAll(ctx context.Context, targets []string, limit int, check func(target string) probe.Result) []probe.Result {
+	results := make([]probe.Result, len(targets))
+	sem := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Go(func() {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				// check sees the canceled context and returns at once
+			}
+			results[i] = check(target)
+		})
+	}
+	wg.Wait()
+	return results
 }
 
 func isJSONFlag(arg string) bool {
@@ -148,6 +170,7 @@ func newFlagSet(cfg *config) *flag.FlagSet {
 	fs.SetOutput(io.Discard) // the view prints usage and errors
 	fs.BoolVar(&cfg.Insecure, "k", false, "")
 	fs.DurationVar(&cfg.Timeout, "t", 5*time.Second, "")
+	fs.IntVar(&cfg.limit, "c", 16, "")
 	fs.BoolVar(&cfg.json, "json", false, "")
 	fs.BoolVar(&cfg.debug, "debug", false, "")
 	fs.BoolVar(&cfg.version, "version", false, "")
@@ -168,12 +191,19 @@ func parseArgs(args []string) (config, error) {
 		rest := fs.Args()
 		if consumed := len(args) - len(rest); consumed > 0 && args[consumed-1] == "--" {
 			cfg.targets = append(cfg.targets, rest...)
-			return cfg, nil
+			return cfg, cfg.validate()
 		}
 		if len(rest) == 0 {
-			return cfg, nil
+			return cfg, cfg.validate()
 		}
 		cfg.targets = append(cfg.targets, rest[0])
 		args = rest[1:]
 	}
+}
+
+func (cfg config) validate() error {
+	if cfg.limit < 1 {
+		return fmt.Errorf("-c must be at least 1, got %d", cfg.limit)
+	}
+	return nil
 }

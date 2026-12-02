@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"flag"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/bschaatsbergen/quack/internal/probe"
 	"github.com/bschaatsbergen/quack/internal/tlstest"
 	"github.com/bschaatsbergen/quack/internal/view"
 	"github.com/stretchr/testify/assert"
@@ -297,6 +300,70 @@ func TestIsJSONFlagRejectsOthers(t *testing.T) {
 	for _, arg := range []string{"json", "-json=false", "-jsonx", "example.com"} {
 		assert.False(t, isJSONFlag(arg), arg)
 	}
+}
+
+// checkAll
+
+func TestCheckAllKeepsTargetOrder(t *testing.T) {
+	results := checkAll(t.Context(), []string{"a", "b", "c"}, 2, func(target string) probe.Result {
+		return probe.Result{Target: target}
+	})
+	assert.Equal(t, []string{"a", "b", "c"}, []string{results[0].Target, results[1].Target, results[2].Target})
+}
+
+func TestCheckAllRespectsLimit(t *testing.T) {
+	var inFlight, peak atomic.Int32
+	checkAll(t.Context(), make([]string, 20), 3, func(string) probe.Result {
+		n := inFlight.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+		inFlight.Add(-1)
+		return probe.Result{}
+	})
+	assert.LessOrEqual(t, peak.Load(), int32(3))
+}
+
+func TestCheckAllStillChecksWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var calls atomic.Int32
+	checkAll(ctx, make([]string, 5), 1, func(string) probe.Result {
+		calls.Add(1)
+		return probe.Result{}
+	})
+	assert.Equal(t, int32(5), calls.Load())
+}
+
+func TestParseArgsDefaultLimit(t *testing.T) {
+	cfg, err := parseArgs(nil)
+	require.NoError(t, err)
+	assert.Equal(t, 16, cfg.limit)
+}
+
+func TestParseArgsLimit(t *testing.T) {
+	cfg, err := parseArgs([]string{"-c", "4", "a"})
+	require.NoError(t, err)
+	assert.Equal(t, 4, cfg.limit)
+}
+
+func TestParseArgsRejectsZeroLimit(t *testing.T) {
+	_, err := parseArgs([]string{"-c", "0", "a"})
+	assert.EqualError(t, err, "-c must be at least 1, got 0")
+}
+
+func TestParseArgsRejectsLimitAfterDoubleDash(t *testing.T) {
+	_, err := parseArgs([]string{"-c", "0", "--", "a"})
+	assert.Error(t, err)
+}
+
+func TestRunWithLimitOne(t *testing.T) {
+	code, _, _ := runQuack(t, "-k", "-c", "1", tlstest.Server(t), tlstest.Server(t))
+	assert.Equal(t, 0, code)
 }
 
 // buildVersion
