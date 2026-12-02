@@ -1,8 +1,9 @@
 # quack
 
-quack opens a TLS connection that offers only post-quantum key exchanges. If
-the server accepts, the target is PQC. If it refuses, quack retries with only
-classical key exchanges: success there means the target is reachable but not
+quack (QUAntum ChecK) opens a TLS connection that offers only post-quantum key
+exchanges. If the server accepts, the target is PQC. If it refuses, quack
+retries with only classical key exchanges: success there means the target is
+reachable but not
 PQC, and failure means it could not be checked.
 
 ```
