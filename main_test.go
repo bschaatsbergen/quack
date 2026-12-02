@@ -331,11 +331,15 @@ func TestRunPrintsJSONLines(t *testing.T) {
 	assert.Equal(t, result{Target: addr, Addr: addr, Verdict: verdictPQC, Group: "X25519MLKEM768", Version: "TLS 1.3", Cipher: r.Cipher}, r)
 }
 
-func TestRunWithoutTargetsPrintsUsage(t *testing.T) {
-	code, stdout, stderr := runQuack(t)
+func TestRunWithoutTargetsPrintsHelp(t *testing.T) {
+	_, stdout, stderr := runQuack(t)
+	assert.Equal(t, duck+"\n"+usage, stdout)
+	assert.Empty(t, stderr)
+}
+
+func TestRunWithoutTargetsExitsTwo(t *testing.T) {
+	code, _, _ := runQuack(t)
 	assert.Equal(t, 2, code)
-	assert.Empty(t, stdout)
-	assert.Contains(t, stderr, "usage: quack")
 }
 
 func TestRunShortHelpPrintsUsageToStdout(t *testing.T) {

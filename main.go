@@ -138,7 +138,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "quack", buildVersion())
 		return 0
 	case len(cfg.targets) == 0:
-		fmt.Fprint(stderr, usage)
+		// Same help as -h, but a non-zero exit so an empty target list in a
+		// script is not mistaken for "all PQC".
+		newPrinter(stdout).help()
 		return 2
 	case len(cfg.targets) == 1 && cfg.targets[0] == "quack":
 		newPrinter(stdout).quack()
