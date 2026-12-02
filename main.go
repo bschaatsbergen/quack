@@ -10,7 +10,9 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -19,6 +21,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +33,8 @@ const usage = `usage: quack [flags] target...
 
 Checks whether each target negotiates a post-quantum TLS key exchange.
 A target is a URL, host, host:port, or IP (port defaults to 443).
+A target of - reads more targets from stdin, one per line; blank lines and
+lines starting with # are skipped.
 
 flags:
   -k            skip certificate verification (needed for most bare IPs)
@@ -76,12 +81,12 @@ type config struct {
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	cfg, err := parseArgs(args)
 	kind := view.Human
 	// On a parse error the flag set may have stopped before -json; look for
@@ -110,6 +115,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		// A host literally named quack can still be checked as quack:443
 		v.Quack()
 		return 0
+	}
+
+	if slices.Contains(cfg.targets, "-") {
+		if cfg.targets, err = expandStdin(cfg.targets, stdin); err != nil {
+			v.Error(err)
+			return 2
+		}
 	}
 
 	log := v.Logger(cfg.debug)
@@ -155,6 +167,35 @@ func checkAll(ctx context.Context, targets []string, limit int, check func(targe
 	}
 	wg.Wait()
 	return results
+}
+
+// expandStdin replaces each "-" in targets with the targets read from stdin
+func expandStdin(targets []string, stdin io.Reader) ([]string, error) {
+	var read []string
+	sc := bufio.NewScanner(stdin)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		read = append(read, line)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("reading stdin: %w", err)
+	}
+	if len(read) == 0 {
+		return nil, errors.New("no targets on stdin")
+	}
+	var out []string
+	for _, t := range targets {
+		if t == "-" {
+			out = append(out, read...)
+			read = nil // stdin is consumed once
+			continue
+		}
+		out = append(out, t)
+	}
+	return out, nil
 }
 
 func isJSONFlag(arg string) bool {

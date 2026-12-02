@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/bschaatsbergen/quack/internal/probe"
@@ -20,8 +22,13 @@ import (
 
 func runQuack(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return runQuackStdin(t, "", args...)
+}
+
+func runQuackStdin(t *testing.T, stdin string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	var out, errOut bytes.Buffer
-	code = run(t.Context(), args, &out, &errOut)
+	code = run(t.Context(), args, strings.NewReader(stdin), &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 
@@ -300,6 +307,50 @@ func TestIsJSONFlagRejectsOthers(t *testing.T) {
 	for _, arg := range []string{"json", "-json=false", "-jsonx", "example.com"} {
 		assert.False(t, isJSONFlag(arg), arg)
 	}
+}
+
+// stdin
+
+func TestExpandStdinReplacesDash(t *testing.T) {
+	got, err := expandStdin([]string{"a", "-", "d"}, strings.NewReader("b\nc\n"))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a", "b", "c", "d"}, got)
+}
+
+func TestExpandStdinSkipsBlankAndCommentLines(t *testing.T) {
+	got, err := expandStdin([]string{"-"}, strings.NewReader("\n# hosts\n  a  \n\n#b\nhttps://c/#frag\n"))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a", "https://c/#frag"}, got)
+}
+
+func TestExpandStdinReadsOnce(t *testing.T) {
+	got, err := expandStdin([]string{"-", "-"}, strings.NewReader("a\n"))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a"}, got)
+}
+
+func TestExpandStdinRejectsEmptyInput(t *testing.T) {
+	_, err := expandStdin([]string{"-"}, strings.NewReader("# nothing\n"))
+	assert.EqualError(t, err, "no targets on stdin")
+}
+
+func TestExpandStdinReportsReadErrors(t *testing.T) {
+	_, err := expandStdin([]string{"-"}, iotest.ErrReader(errors.New("boom")))
+	assert.EqualError(t, err, "reading stdin: boom")
+}
+
+func TestRunReadsTargetsFromStdin(t *testing.T) {
+	pq, classical := tlstest.Server(t, tls.X25519MLKEM768), tlstest.Server(t, tls.X25519)
+	code, stdout, _ := runQuackStdin(t, pq+"\n"+classical+"\n", "-k", "-")
+	assert.Equal(t, 1, code)
+	assert.Regexp(t, `^PQC .*\nNO PQC `, stdout)
+}
+
+func TestRunEmptyStdinExitsTwo(t *testing.T) {
+	code, stdout, stderr := runQuackStdin(t, "", "-")
+	assert.Equal(t, 2, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "no targets on stdin")
 }
 
 // checkAll
