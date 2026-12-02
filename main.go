@@ -17,10 +17,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -37,6 +39,7 @@ flags:
   -k            skip certificate verification (needed for most bare IPs)
   -t duration   per-handshake timeout (default 5s)
   -json         print results as JSON lines
+  -debug        log every step of each check to stderr
   -version      print the version and exit
   -h, -help     show this help
 
@@ -99,12 +102,14 @@ type result struct {
 type options struct {
 	timeout  time.Duration
 	insecure bool
+	log      *slog.Logger
 }
 
 // config is the parsed command line.
 type config struct {
 	options
 	json    bool
+	debug   bool
 	help    bool
 	version bool
 	targets []string
@@ -134,10 +139,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	cfg.log = slog.New(slog.DiscardHandler)
+	if cfg.debug {
+		cfg.log = slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	cfg.log.Debug("starting", "version", buildVersion(), "go", runtime.Version(),
+		"targets", cfg.targets, "timeout", cfg.timeout, "insecure", cfg.insecure, "json", cfg.json)
+
 	results := make([]result, len(cfg.targets))
 	var wg sync.WaitGroup
 	for i, target := range cfg.targets {
-		wg.Go(func() { results[i] = check(ctx, target, cfg.options) })
+		opts := cfg.options
+		opts.log = cfg.log.With("target", target)
+		wg.Go(func() { results[i] = check(ctx, target, opts) })
 	}
 	wg.Wait()
 
@@ -169,6 +183,7 @@ func newFlagSet(cfg *config) *flag.FlagSet {
 	fs.BoolVar(&cfg.insecure, "k", false, "")
 	fs.DurationVar(&cfg.timeout, "t", 5*time.Second, "")
 	fs.BoolVar(&cfg.json, "json", false, "")
+	fs.BoolVar(&cfg.debug, "debug", false, "")
 	fs.BoolVar(&cfg.version, "version", false, "")
 	fs.BoolVar(&cfg.help, "h", false, "")
 	fs.BoolVar(&cfg.help, "help", false, "")
@@ -201,26 +216,34 @@ func parseArgs(args []string) (config, error) {
 // retries with only classical groups, which tells "not PQC" apart from
 // "unreachable".
 func check(ctx context.Context, target string, opts options) result {
+	log := opts.log
 	r := result{Target: target}
-	addr, sni, err := parseTarget(target)
+	addr, host, err := parseTarget(target)
 	if err != nil {
+		log.Debug("invalid target", "err", err)
 		r.Verdict, r.Err = verdictError, err.Error()
 		return r
 	}
 	r.Addr = addr
+	log.Debug("parsed target", "addr", addr, "server_name", host)
 
-	if st, err := handshake(ctx, addr, sni, pqGroups, opts); err == nil {
+	opts.log = log.With("probe", "post-quantum")
+	if st, err := handshake(ctx, addr, host, pqGroups, opts); err == nil {
 		r.Verdict = verdictPQC
 		r.setState(st)
+		log.Debug("verdict", "verdict", r.Verdict, "group", r.Group)
 		return r
 	}
-	st, err := handshake(ctx, addr, sni, classicalGroups, opts)
+	opts.log = log.With("probe", "classical")
+	st, err := handshake(ctx, addr, host, classicalGroups, opts)
 	if err != nil {
 		r.Verdict, r.Err = verdictError, shortErr(err)
+		log.Debug("verdict", "verdict", r.Verdict, "err", r.Err)
 		return r
 	}
 	r.Verdict = verdictNotPQC
 	r.setState(st)
+	log.Debug("verdict", "verdict", r.Verdict, "group", r.Group)
 	return r
 }
 
@@ -233,11 +256,28 @@ func (r *result) setState(st tls.ConnectionState) {
 	r.Cipher = tls.CipherSuiteName(st.CipherSuite)
 }
 
-func handshake(ctx context.Context, addr, sni string, groups []tls.CurveID, opts options) (tls.ConnectionState, error) {
+func handshake(ctx context.Context, addr, serverName string, groups []tls.CurveID, opts options) (tls.ConnectionState, error) {
+	log := opts.log
 	ctx, cancel := context.WithTimeout(ctx, opts.timeout)
 	defer cancel()
-	d := tls.Dialer{Config: &tls.Config{
-		ServerName:       sni,
+
+	if log.Enabled(ctx, slog.LevelDebug) && net.ParseIP(serverName) == nil {
+		ips, err := net.DefaultResolver.LookupHost(ctx, serverName)
+		log.Debug("resolved", "host", serverName, "ips", ips, "err", err)
+	}
+
+	start := time.Now()
+	var d net.Dialer
+	raw, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		log.Debug("tcp connect failed", "addr", addr, "elapsed", time.Since(start), "err", err)
+		return tls.ConnectionState{}, err
+	}
+	defer raw.Close()
+	log.Debug("tcp connected", "local", raw.LocalAddr(), "remote", raw.RemoteAddr(), "elapsed", time.Since(start))
+
+	conn := tls.Client(raw, &tls.Config{
+		ServerName:       serverName,
 		CurvePreferences: groups,
 		// Allow old versions so legacy servers report "not PQC" rather
 		// than an error.
@@ -245,23 +285,61 @@ func handshake(ctx context.Context, addr, sni string, groups []tls.CurveID, opts
 		// Verified by default so an interceptor cannot fake the negotiated
 		// group; -k opts out for IPs and self-signed hosts.
 		InsecureSkipVerify: opts.insecure,
-	}}
-	c, err := d.DialContext(ctx, "tcp", addr)
-	if err != nil {
+	})
+	log.Debug("sending client hello", "server_name", serverName, "groups", groupNames(groups),
+		"min_version", "TLS 1.0", "verify_certificate", !opts.insecure)
+
+	start = time.Now()
+	if err := conn.HandshakeContext(ctx); err != nil {
+		log.Debug("tls handshake failed", "elapsed", time.Since(start), "err", err)
 		return tls.ConnectionState{}, err
 	}
-	defer c.Close()
-	return c.(*tls.Conn).ConnectionState(), nil
+	st := conn.ConnectionState()
+	log.Debug("tls handshake complete",
+		"elapsed", time.Since(start),
+		"version", tls.VersionName(st.Version),
+		"cipher", tls.CipherSuiteName(st.CipherSuite),
+		"group", st.CurveID.String(),
+		"hello_retry_request", st.HelloRetryRequest,
+		"alpn", st.NegotiatedProtocol,
+		"resumed", st.DidResume,
+		"ech_accepted", st.ECHAccepted,
+		"ocsp_stapled", len(st.OCSPResponse) > 0,
+		"scts", len(st.SignedCertificateTimestamps),
+		"verified_chains", len(st.VerifiedChains))
+	for i, c := range st.PeerCertificates {
+		log.Debug("peer certificate",
+			"index", i,
+			"subject", c.Subject.String(),
+			"issuer", c.Issuer.String(),
+			"dns_names", c.DNSNames,
+			"ip_addresses", c.IPAddresses,
+			"serial", c.SerialNumber.String(),
+			"not_before", c.NotBefore,
+			"not_after", c.NotAfter,
+			"signature_algorithm", c.SignatureAlgorithm.String(),
+			"public_key_algorithm", c.PublicKeyAlgorithm.String())
+	}
+	return st, nil
 }
 
-// parseTarget turns a URL, host, host:port, or IP into a dial address and an
-// SNI server name (empty for IP literals).
-func parseTarget(target string) (addr, sni string, err error) {
+func groupNames(groups []tls.CurveID) []string {
+	names := make([]string, len(groups))
+	for i, g := range groups {
+		names[i] = g.String()
+	}
+	return names
+}
+
+// parseTarget turns a URL, host, host:port, or IP into a dial address and the
+// host to verify the certificate against. crypto/tls leaves IP literals out
+// of SNI on its own.
+func parseTarget(target string) (addr, host string, err error) {
 	s := strings.TrimSpace(target)
 	if s == "" {
 		return "", "", errors.New("empty target")
 	}
-	var host, port string
+	var port string
 	if strings.Contains(s, "://") {
 		u, err := url.Parse(s)
 		if err != nil {
@@ -290,10 +368,7 @@ func parseTarget(target string) (addr, sni string, err error) {
 	if port == "" {
 		port = "443"
 	}
-	if net.ParseIP(host) == nil {
-		sni = host
-	}
-	return net.JoinHostPort(host, port), sni, nil
+	return net.JoinHostPort(host, port), host, nil
 }
 
 // shortErr unwraps the dial wrapper Go adds and rewrites the common failures

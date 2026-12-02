@@ -13,6 +13,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net"
 	"strconv"
@@ -24,7 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var testOpts = options{timeout: 5 * time.Second, insecure: true}
+var testOpts = options{timeout: 5 * time.Second, insecure: true, log: slog.New(slog.DiscardHandler)}
 
 // newServer starts a TLS server on loopback that accepts only the given key
 // exchange groups (none means crypto/tls defaults) and returns its address.
@@ -160,7 +161,7 @@ func TestCheckLeavesErrorEmptyOnSuccess(t *testing.T) {
 }
 
 func TestCheckVerifiesCertificateByDefault(t *testing.T) {
-	r := check(t.Context(), newServer(t), options{timeout: 5 * time.Second})
+	r := check(t.Context(), newServer(t), options{timeout: 5 * time.Second, log: testOpts.log})
 	assert.Equal(t, verdictError, r.Verdict)
 	assert.Contains(t, r.Err, "use -k")
 }
@@ -178,7 +179,7 @@ func TestCheckReportsRefusedConnection(t *testing.T) {
 }
 
 func TestCheckTimesOut(t *testing.T) {
-	r := check(t.Context(), newSilentServer(t), options{timeout: 50 * time.Millisecond, insecure: true})
+	r := check(t.Context(), newSilentServer(t), options{timeout: 50 * time.Millisecond, insecure: true, log: testOpts.log})
 	assert.Equal(t, verdictError, r.Verdict)
 	assert.Equal(t, "timed out", r.Err)
 }
@@ -209,7 +210,7 @@ func TestSetStateNamesVersionAndCipher(t *testing.T) {
 // parseTarget
 
 func TestParseTarget(t *testing.T) {
-	tests := map[string]struct{ addr, sni string }{
+	tests := map[string]struct{ addr, host string }{
 		"https://bschaatsbergen.com":        {"bschaatsbergen.com:443", "bschaatsbergen.com"},
 		"https://example.com:8443/path?q=1": {"example.com:8443", "example.com"},
 		"  example.com  ":                   {"example.com:443", "example.com"},
@@ -217,20 +218,20 @@ func TestParseTarget(t *testing.T) {
 		"example.com/some/path":             {"example.com:443", "example.com"},
 		"example.com?q=1":                   {"example.com:443", "example.com"},
 		"example.com:8443":                  {"example.com:8443", "example.com"},
-		"1.1.1.1":                           {"1.1.1.1:443", ""},
-		"https://1.1.1.1/":                  {"1.1.1.1:443", ""},
-		"[2606:4700::1111]:853":             {"[2606:4700::1111]:853", ""},
-		"[2606:4700::1111]":                 {"[2606:4700::1111]:443", ""},
-		"2606:4700::1111":                   {"[2606:4700::1111]:443", ""},
-		"https://[2606:4700::1111]/":        {"[2606:4700::1111]:443", ""},
+		"1.1.1.1":                           {"1.1.1.1:443", "1.1.1.1"},
+		"https://1.1.1.1/":                  {"1.1.1.1:443", "1.1.1.1"},
+		"[2606:4700::1111]:853":             {"[2606:4700::1111]:853", "2606:4700::1111"},
+		"[2606:4700::1111]":                 {"[2606:4700::1111]:443", "2606:4700::1111"},
+		"2606:4700::1111":                   {"[2606:4700::1111]:443", "2606:4700::1111"},
+		"https://[2606:4700::1111]/":        {"[2606:4700::1111]:443", "2606:4700::1111"},
 		"unknownscheme://example.com":       {"example.com:443", "example.com"},
 	}
 	for in, want := range tests {
 		t.Run(in, func(t *testing.T) {
-			addr, sni, err := parseTarget(in)
+			addr, host, err := parseTarget(in)
 			require.NoError(t, err)
 			assert.Equal(t, want.addr, addr)
-			assert.Equal(t, want.sni, sni)
+			assert.Equal(t, want.host, host)
 		})
 	}
 }
@@ -365,6 +366,40 @@ func TestRunUnknownFlagNamesIt(t *testing.T) {
 func TestRunUnknownFlagPrintsUsage(t *testing.T) {
 	_, _, stderr := runQuack(t, "-nope")
 	assert.Contains(t, stderr, usage)
+}
+
+func TestRunDebugLogsHandshake(t *testing.T) {
+	_, _, stderr := runQuack(t, "-k", "-debug", newServer(t, tls.X25519MLKEM768))
+	assert.Contains(t, stderr, `msg="tls handshake complete"`)
+	assert.Contains(t, stderr, "group=X25519MLKEM768")
+}
+
+func TestRunDebugLogsPeerCertificate(t *testing.T) {
+	_, _, stderr := runQuack(t, "-k", "-debug", newServer(t))
+	assert.Contains(t, stderr, `msg="peer certificate"`)
+	assert.Contains(t, stderr, `subject="CN=quack test"`)
+}
+
+func TestRunDebugLogsFailedProbe(t *testing.T) {
+	_, _, stderr := runQuack(t, "-k", "-debug", newServer(t, tls.X25519))
+	assert.Contains(t, stderr, `msg="tls handshake failed" target=`)
+	assert.Contains(t, stderr, "probe=post-quantum")
+}
+
+func TestRunDebugLogsVerdict(t *testing.T) {
+	_, _, stderr := runQuack(t, "-k", "-debug", newServer(t, tls.X25519))
+	assert.Contains(t, stderr, "verdict=not-pqc")
+}
+
+func TestRunDebugKeepsStdoutClean(t *testing.T) {
+	addr := newServer(t, tls.X25519MLKEM768)
+	_, stdout, _ := runQuack(t, "-k", "-debug", addr)
+	assert.Equal(t, "PQC    "+addr+" (X25519MLKEM768, TLS 1.3)\n", stdout)
+}
+
+func TestRunWithoutDebugLogsNothing(t *testing.T) {
+	_, _, stderr := runQuack(t, "-k", newServer(t))
+	assert.Empty(t, stderr)
 }
 
 // parseArgs
