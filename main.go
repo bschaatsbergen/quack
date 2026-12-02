@@ -3,7 +3,7 @@
 //
 // Usage:
 //
-//	quack [-k] [-t timeout] [-json] target...
+//	quack [-k] [-t timeout] [-json] [-version] target...
 //
 // A target may be a URL, a host, a host:port, or an IP address. The port
 // defaults to 443.
@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +43,21 @@ var classicalGroups = []tls.CurveID{
 	tls.CurveP256,
 	tls.CurveP384,
 	tls.CurveP521,
+}
+
+// version is set at release time with -ldflags "-X main.version=...".
+var version = "dev"
+
+// buildVersion reports the release version, or the module version when
+// installed with go install.
+func buildVersion() string {
+	if version != "dev" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return version
 }
 
 type verdict string
@@ -81,8 +97,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.DurationVar(&opts.timeout, "t", 5*time.Second, "per-handshake timeout")
 	fs.BoolVar(&opts.insecure, "k", false, "skip certificate verification (needed for most bare IPs)")
 	asJSON := fs.Bool("json", false, "print results as JSON lines")
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: quack [-k] [-t timeout] [-json] target...\n\n"+
+		fmt.Fprint(fs.Output(), "usage: quack [-k] [-t timeout] [-json] [-version] target...\n\n"+
 			"Checks whether each target negotiates a post-quantum TLS key exchange.\n"+
 			"A target is a URL, host, host:port, or IP (port defaults to 443).\n\n")
 		fs.PrintDefaults()
@@ -93,6 +110,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 		return 2
+	}
+	if *showVersion {
+		fmt.Fprintln(stdout, "quack", buildVersion())
+		return 0
 	}
 	if fs.NArg() == 0 {
 		fs.Usage()

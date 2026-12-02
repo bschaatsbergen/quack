@@ -344,6 +344,12 @@ func TestRunUnknownFlagExitsTwo(t *testing.T) {
 	assert.Contains(t, stderr, "flag provided but not defined")
 }
 
+func TestRunPrintsVersion(t *testing.T) {
+	code, stdout, _ := runQuack(t, "-version")
+	assert.Equal(t, 0, code)
+	assert.Equal(t, "quack dev\n", stdout)
+}
+
 // printer
 
 func TestPrinterPlain(t *testing.T) {
@@ -360,4 +366,13 @@ func TestPrinterColor(t *testing.T) {
 
 func TestNewPrinterNoColorForNonTerminal(t *testing.T) {
 	assert.False(t, newPrinter(&bytes.Buffer{}).color)
+}
+
+// buildVersion
+
+func TestBuildVersionPrefersLinkerValue(t *testing.T) {
+	old := version
+	t.Cleanup(func() { version = old })
+	version = "v1.2.3"
+	assert.Equal(t, "v1.2.3", buildVersion())
 }
