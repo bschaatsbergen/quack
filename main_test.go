@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"math/big"
 	"net"
@@ -332,16 +333,86 @@ func TestRunWithoutTargetsPrintsUsage(t *testing.T) {
 	assert.Contains(t, stderr, "usage: quack")
 }
 
-func TestRunHelpExitsZero(t *testing.T) {
-	code, _, stderr := runQuack(t, "-h")
+func TestRunShortHelpPrintsUsageToStdout(t *testing.T) {
+	code, stdout, stderr := runQuack(t, "-h")
 	assert.Equal(t, 0, code)
-	assert.Contains(t, stderr, "exit status:")
+	assert.Equal(t, usage, stdout)
+	assert.Empty(t, stderr)
+}
+
+func TestRunLongHelpPrintsUsageToStdout(t *testing.T) {
+	code, stdout, _ := runQuack(t, "--help")
+	assert.Equal(t, 0, code)
+	assert.Equal(t, usage, stdout)
+}
+
+func TestRunHelpAfterTargetPrintsUsage(t *testing.T) {
+	code, stdout, _ := runQuack(t, "example.com", "-h")
+	assert.Equal(t, 0, code)
+	assert.Equal(t, usage, stdout)
+}
+
+func TestRunFlagAfterTarget(t *testing.T) {
+	code, _, _ := runQuack(t, newServer(t, tls.X25519MLKEM768), "-k")
+	assert.Equal(t, 0, code)
+}
+
+func TestRunUnknownFlagNamesIt(t *testing.T) {
+	_, _, stderr := runQuack(t, "-nope")
+	assert.Contains(t, stderr, "quack: flag provided but not defined: -nope")
+}
+
+func TestRunUnknownFlagPrintsUsage(t *testing.T) {
+	_, _, stderr := runQuack(t, "-nope")
+	assert.Contains(t, stderr, usage)
+}
+
+// parseArgs
+
+func TestParseArgsFlagsBeforeTargets(t *testing.T) {
+	cfg, err := parseArgs([]string{"-k", "a", "b"})
+	require.NoError(t, err)
+	assert.True(t, cfg.insecure)
+	assert.Equal(t, []string{"a", "b"}, cfg.targets)
+}
+
+func TestParseArgsFlagsBetweenAndAfterTargets(t *testing.T) {
+	cfg, err := parseArgs([]string{"a", "-t", "2s", "b", "-json"})
+	require.NoError(t, err)
+	assert.Equal(t, 2*time.Second, cfg.timeout)
+	assert.True(t, cfg.json)
+	assert.Equal(t, []string{"a", "b"}, cfg.targets)
+}
+
+func TestParseArgsDoubleDashEndsFlags(t *testing.T) {
+	cfg, err := parseArgs([]string{"a", "--", "-k", "b"})
+	require.NoError(t, err)
+	assert.False(t, cfg.insecure)
+	assert.Equal(t, []string{"a", "-k", "b"}, cfg.targets)
+}
+
+func TestParseArgsDefaults(t *testing.T) {
+	cfg, err := parseArgs(nil)
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Second, cfg.timeout)
+	assert.False(t, cfg.insecure)
+	assert.Empty(t, cfg.targets)
+}
+
+func TestParseArgsRejectsBadDuration(t *testing.T) {
+	_, err := parseArgs([]string{"-t", "soon"})
+	assert.Error(t, err)
+}
+
+func TestUsageListsEveryFlag(t *testing.T) {
+	newFlagSet(&config{}).VisitAll(func(f *flag.Flag) {
+		assert.Contains(t, usage, "-"+f.Name)
+	})
 }
 
 func TestRunUnknownFlagExitsTwo(t *testing.T) {
-	code, _, stderr := runQuack(t, "-nope")
+	code, _, _ := runQuack(t, "-nope")
 	assert.Equal(t, 2, code)
-	assert.Contains(t, stderr, "flag provided but not defined")
 }
 
 func TestRunPrintsVersion(t *testing.T) {

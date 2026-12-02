@@ -3,10 +3,10 @@
 //
 // Usage:
 //
-//	quack [-k] [-t timeout] [-json] [-version] target...
+//	quack [flags] target...
 //
 // A target may be a URL, a host, a host:port, or an IP address. The port
-// defaults to 443.
+// defaults to 443. Run quack -h for the flags.
 package main
 
 import (
@@ -27,6 +27,23 @@ import (
 	"sync"
 	"time"
 )
+
+const usage = `usage: quack [flags] target...
+
+Checks whether each target negotiates a post-quantum TLS key exchange.
+A target is a URL, host, host:port, or IP (port defaults to 443).
+
+flags:
+  -k            skip certificate verification (needed for most bare IPs)
+  -t duration   per-handshake timeout (default 5s)
+  -json         print results as JSON lines
+  -version      print the version and exit
+  -h, -help     show this help
+
+Flags may appear before or after targets; -- ends flag parsing.
+
+exit status: 0 all PQC, 1 some not PQC, 2 some failed
+`
 
 // pqGroups are the post-quantum key exchanges crypto/tls can offer, in
 // preference order.
@@ -78,9 +95,19 @@ type result struct {
 	Err     string  `json:"error,omitempty"`
 }
 
+// options control a single check.
 type options struct {
 	timeout  time.Duration
 	insecure bool
+}
+
+// config is the parsed command line.
+type config struct {
+	options
+	json    bool
+	help    bool
+	version bool
+	targets []string
 }
 
 func main() {
@@ -91,39 +118,26 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("quack", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	var opts options
-	fs.DurationVar(&opts.timeout, "t", 5*time.Second, "per-handshake timeout")
-	fs.BoolVar(&opts.insecure, "k", false, "skip certificate verification (needed for most bare IPs)")
-	asJSON := fs.Bool("json", false, "print results as JSON lines")
-	showVersion := fs.Bool("version", false, "print the version and exit")
-	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: quack [-k] [-t timeout] [-json] [-version] target...\n\n"+
-			"Checks whether each target negotiates a post-quantum TLS key exchange.\n"+
-			"A target is a URL, host, host:port, or IP (port defaults to 443).\n\n")
-		fs.PrintDefaults()
-		fmt.Fprint(fs.Output(), "\nexit status: 0 all PQC, 1 some not PQC, 2 some failed\n")
-	}
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
+	cfg, err := parseArgs(args)
+	switch {
+	case err != nil:
+		fmt.Fprintf(stderr, "quack: %v\n\n%s", err, usage)
 		return 2
-	}
-	if *showVersion {
+	case cfg.help:
+		fmt.Fprint(stdout, usage)
+		return 0
+	case cfg.version:
 		fmt.Fprintln(stdout, "quack", buildVersion())
 		return 0
-	}
-	if fs.NArg() == 0 {
-		fs.Usage()
+	case len(cfg.targets) == 0:
+		fmt.Fprint(stderr, usage)
 		return 2
 	}
 
-	results := make([]result, fs.NArg())
+	results := make([]result, len(cfg.targets))
 	var wg sync.WaitGroup
-	for i, target := range fs.Args() {
-		wg.Go(func() { results[i] = check(ctx, target, opts) })
+	for i, target := range cfg.targets {
+		wg.Go(func() { results[i] = check(ctx, target, cfg.options) })
 	}
 	wg.Wait()
 
@@ -131,7 +145,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	p := newPrinter(stdout)
 	code := 0
 	for _, r := range results {
-		if *asJSON {
+		if cfg.json {
 			if err := enc.Encode(r); err != nil {
 				fmt.Fprintln(stderr, "quack:", err)
 				return 2
@@ -147,6 +161,40 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return code
+}
+
+func newFlagSet(cfg *config) *flag.FlagSet {
+	fs := flag.NewFlagSet("quack", flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // run prints usage and errors itself
+	fs.BoolVar(&cfg.insecure, "k", false, "")
+	fs.DurationVar(&cfg.timeout, "t", 5*time.Second, "")
+	fs.BoolVar(&cfg.json, "json", false, "")
+	fs.BoolVar(&cfg.version, "version", false, "")
+	fs.BoolVar(&cfg.help, "h", false, "")
+	fs.BoolVar(&cfg.help, "help", false, "")
+	return fs
+}
+
+// parseArgs parses flags anywhere on the command line, not only before the
+// first target, so "quack example.com -k" works. A "--" ends flag parsing.
+func parseArgs(args []string) (config, error) {
+	var cfg config
+	fs := newFlagSet(&cfg)
+	for {
+		if err := fs.Parse(args); err != nil {
+			return cfg, err
+		}
+		rest := fs.Args()
+		if consumed := len(args) - len(rest); consumed > 0 && args[consumed-1] == "--" {
+			cfg.targets = append(cfg.targets, rest...)
+			return cfg, nil
+		}
+		if len(rest) == 0 {
+			return cfg, nil
+		}
+		cfg.targets = append(cfg.targets, rest[0])
+		args = rest[1:]
+	}
 }
 
 // check offers only post-quantum groups first. If that handshake fails it
