@@ -451,6 +451,22 @@ func TestRunUnknownFlagExitsTwo(t *testing.T) {
 	assert.Equal(t, 2, code)
 }
 
+func TestRunQuackQuackAnswers(t *testing.T) {
+	code, stdout, _ := runQuack(t, "quack")
+	assert.Equal(t, 0, code)
+	assert.Equal(t, duck+"\nquack! that's me, not a website. try: quack bschaatsbergen.com\n", stdout)
+}
+
+func TestRunQuackWithPortIsATarget(t *testing.T) {
+	_, stdout, _ := runQuack(t, "-t", "50ms", "quack:1")
+	assert.True(t, strings.HasPrefix(stdout, "ERROR  quack:1 "))
+}
+
+func TestRunQuackAmongTargetsIsATarget(t *testing.T) {
+	_, stdout, _ := runQuack(t, "-t", "50ms", "quack", "https://")
+	assert.True(t, strings.HasPrefix(stdout, "ERROR  quack "))
+}
+
 func TestRunPrintsVersion(t *testing.T) {
 	code, stdout, _ := runQuack(t, "-version")
 	assert.Equal(t, 0, code)

@@ -140,6 +140,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case len(cfg.targets) == 0:
 		fmt.Fprint(stderr, usage)
 		return 2
+	case len(cfg.targets) == 1 && cfg.targets[0] == "quack":
+		newPrinter(stdout).quack()
+		return 0
 	}
 
 	cfg.log = slog.New(slog.DiscardHandler)
@@ -446,4 +449,11 @@ func (p printer) help() {
 		"flags:", p.paint(boldYellow, "flags:"),
 		"exit status:", p.paint(boldYellow, "exit status:"))
 	fmt.Fprint(p.w, p.paint(yellow, duck), "\n", headings.Replace(usage))
+}
+
+// quack answers "quack quack". A host literally named quack can still be
+// checked as quack:443.
+func (p printer) quack() {
+	fmt.Fprint(p.w, p.paint(yellow, duck), "\n",
+		p.paint(boldYellow, "quack!"), " that's me, not a website. try: quack bschaatsbergen.com\n")
 }
