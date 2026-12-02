@@ -48,6 +48,9 @@ Flags may appear before or after targets; -- ends flag parsing.
 exit status: 0 all PQC, 1 some not PQC, 2 some failed
 `
 
+// duck heads the help text.
+const duck = "    __\n___( o)>\n\\ <_. )\n `---'\n"
+
 // pqGroups are the post-quantum key exchanges crypto/tls can offer, in
 // preference order.
 var pqGroups = []tls.CurveID{
@@ -129,7 +132,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "quack: %v\n\n%s", err, usage)
 		return 2
 	case cfg.help:
-		fmt.Fprint(stdout, usage)
+		newPrinter(stdout).help()
 		return 0
 	case cfg.version:
 		fmt.Fprintln(stdout, "quack", buildVersion())
@@ -390,11 +393,11 @@ func shortErr(err error) string {
 }
 
 const (
-	bold   = "1"
-	dim    = "2"
-	red    = "1;31"
-	green  = "1;32"
-	yellow = "1;33"
+	bold       = "1"
+	dim        = "2"
+	yellow     = "33"
+	boldYellow = "1;33"
+	dimYellow  = "2;33"
 )
 
 type printer struct {
@@ -423,10 +426,10 @@ func (p printer) paint(code, s string) string {
 }
 
 func (p printer) print(r result) {
-	label, color, detail := "ERROR", red, r.Err
+	label, color, detail := "ERROR", dimYellow, r.Err
 	switch r.Verdict {
 	case verdictPQC:
-		label, color, detail = "PQC", green, "("+r.Group+", "+r.Version+")"
+		label, color, detail = "PQC", boldYellow, "("+r.Group+", "+r.Version+")"
 	case verdictNotPQC:
 		label, color, detail = "NO PQC", yellow, "("+r.Group+", "+r.Version+")"
 	}
@@ -434,4 +437,13 @@ func (p printer) print(r result) {
 		p.paint(color, fmt.Sprintf("%-6s", label)),
 		p.paint(bold, r.Target),
 		p.paint(dim, detail))
+}
+
+// help prints the duck and the usage text, with section headings in yellow.
+func (p printer) help() {
+	headings := strings.NewReplacer(
+		"usage:", p.paint(boldYellow, "usage:"),
+		"flags:", p.paint(boldYellow, "flags:"),
+		"exit status:", p.paint(boldYellow, "exit status:"))
+	fmt.Fprint(p.w, p.paint(yellow, duck), "\n", headings.Replace(usage))
 }

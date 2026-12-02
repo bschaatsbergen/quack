@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -337,20 +338,20 @@ func TestRunWithoutTargetsPrintsUsage(t *testing.T) {
 func TestRunShortHelpPrintsUsageToStdout(t *testing.T) {
 	code, stdout, stderr := runQuack(t, "-h")
 	assert.Equal(t, 0, code)
-	assert.Equal(t, usage, stdout)
+	assert.Equal(t, duck+"\n"+usage, stdout)
 	assert.Empty(t, stderr)
 }
 
 func TestRunLongHelpPrintsUsageToStdout(t *testing.T) {
 	code, stdout, _ := runQuack(t, "--help")
 	assert.Equal(t, 0, code)
-	assert.Equal(t, usage, stdout)
+	assert.Equal(t, duck+"\n"+usage, stdout)
 }
 
 func TestRunHelpAfterTargetPrintsUsage(t *testing.T) {
 	code, stdout, _ := runQuack(t, "example.com", "-h")
 	assert.Equal(t, 0, code)
-	assert.Equal(t, usage, stdout)
+	assert.Equal(t, duck+"\n"+usage, stdout)
 }
 
 func TestRunFlagAfterTarget(t *testing.T) {
@@ -467,7 +468,39 @@ func TestPrinterPlain(t *testing.T) {
 func TestPrinterColor(t *testing.T) {
 	var buf bytes.Buffer
 	printer{w: &buf, color: true}.print(result{Target: "example.com", Verdict: verdictPQC, Group: "X25519MLKEM768", Version: "TLS 1.3"})
-	assert.Equal(t, "\x1b[1;32mPQC   \x1b[0m \x1b[1mexample.com\x1b[0m \x1b[2m(X25519MLKEM768, TLS 1.3)\x1b[0m\n", buf.String())
+	assert.Equal(t, "\x1b[1;33mPQC   \x1b[0m \x1b[1mexample.com\x1b[0m \x1b[2m(X25519MLKEM768, TLS 1.3)\x1b[0m\n", buf.String())
+}
+
+func TestPrinterNotPQCIsPlainYellow(t *testing.T) {
+	var buf bytes.Buffer
+	printer{w: &buf, color: true}.print(result{Target: "example.com", Verdict: verdictNotPQC, Group: "X25519", Version: "TLS 1.3"})
+	assert.True(t, strings.HasPrefix(buf.String(), "\x1b[33mNO PQC\x1b[0m"))
+}
+
+func TestPrinterErrorIsDimYellow(t *testing.T) {
+	var buf bytes.Buffer
+	printer{w: &buf, color: true}.print(result{Target: "example.com", Verdict: verdictError, Err: "boom"})
+	assert.True(t, strings.HasPrefix(buf.String(), "\x1b[2;33mERROR \x1b[0m"))
+}
+
+func TestPrinterHelpPlain(t *testing.T) {
+	var buf bytes.Buffer
+	printer{w: &buf}.help()
+	assert.Equal(t, duck+"\n"+usage, buf.String())
+}
+
+func TestPrinterHelpColorsDuck(t *testing.T) {
+	var buf bytes.Buffer
+	printer{w: &buf, color: true}.help()
+	assert.True(t, strings.HasPrefix(buf.String(), "\x1b[33m"+duck+"\x1b[0m"))
+}
+
+func TestPrinterHelpColorsHeadings(t *testing.T) {
+	var buf bytes.Buffer
+	printer{w: &buf, color: true}.help()
+	for _, h := range []string{"usage:", "flags:", "exit status:"} {
+		assert.Contains(t, buf.String(), "\x1b[1;33m"+h+"\x1b[0m")
+	}
 }
 
 func TestNewPrinterNoColorForNonTerminal(t *testing.T) {
