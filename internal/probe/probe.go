@@ -1,5 +1,5 @@
 // Package probe checks whether a TLS endpoint negotiates a post-quantum key
-// exchange.
+// exchange
 package probe
 
 import (
@@ -16,7 +16,7 @@ import (
 )
 
 // pqGroups are the post-quantum key exchanges crypto/tls can offer, in
-// preference order.
+// preference order
 var pqGroups = []tls.CurveID{
 	tls.X25519MLKEM768,
 	tls.SecP256r1MLKEM768,
@@ -24,7 +24,7 @@ var pqGroups = []tls.CurveID{
 	tls.MLKEM1024,
 }
 
-// classicalGroups are the classical ECDHE groups crypto/tls can offer.
+// classicalGroups are the classical ECDHE groups crypto/tls can offer
 var classicalGroups = []tls.CurveID{
 	tls.X25519,
 	tls.CurveP256,
@@ -32,37 +32,37 @@ var classicalGroups = []tls.CurveID{
 	tls.CurveP521,
 }
 
-// Verdict is the outcome of a check.
+// Verdict is the outcome of a check
 type Verdict string
 
-// Verdicts a check can reach.
+// Verdicts a check can reach
 const (
 	PQC    Verdict = "pqc"     // a post-quantum key exchange was negotiated
 	NotPQC Verdict = "not-pqc" // reachable, but only classically
 	Error  Verdict = "error"   // could not be checked
 )
 
-// Result describes one checked target.
+// Result describes one checked target
 type Result struct {
-	Target  string  `json:"target"`
-	Addr    string  `json:"addr,omitempty"`
-	Verdict Verdict `json:"verdict"`
-	Group   string  `json:"group,omitempty"` // negotiated key exchange
-	Version string  `json:"tls_version,omitempty"`
-	Cipher  string  `json:"cipher,omitempty"`
-	Err     string  `json:"error,omitempty"`
+	Target  string
+	Addr    string // dial address, host:port
+	Verdict Verdict
+	Group   string // negotiated key exchange
+	Version string // TLS version
+	Cipher  string
+	Err     string
 }
 
-// Options control a check.
+// Options control a check
 type Options struct {
 	Timeout  time.Duration
 	Insecure bool // skip certificate verification
 	Log      *slog.Logger
 }
 
-// Check offers only post-quantum groups first. If that handshake fails it
+// Check offers only post-quantum groups first; if that handshake fails it
 // retries with only classical groups, which tells "not PQC" apart from
-// "unreachable".
+// "unreachable"
 func Check(ctx context.Context, target string, opts Options) Result {
 	log := opts.Log
 	r := Result{Target: target}
@@ -122,17 +122,17 @@ func handshake(ctx context.Context, addr, serverName string, groups []tls.CurveI
 		return tls.ConnectionState{}, err
 	}
 	defer raw.Close()
-	log.Debug("tcp connected", "local", raw.LocalAddr(), "remote", raw.RemoteAddr(), "elapsed", time.Since(start))
+	log.Debug("tcp connected", "local", raw.LocalAddr().String(), "remote", raw.RemoteAddr().String(), "elapsed", time.Since(start))
 
 	conn := tls.Client(raw, &tls.Config{
-		// crypto/tls leaves IP literals out of SNI on its own.
+		// crypto/tls leaves IP literals out of SNI on its own
 		ServerName:       serverName,
 		CurvePreferences: groups,
 		// Allow old versions so legacy servers report "not PQC" rather
-		// than an error.
+		// than an error
 		MinVersion: tls.VersionTLS10,
 		// Verified by default so an interceptor cannot fake the negotiated
-		// group; -k opts out for IPs and self-signed hosts.
+		// group; -k opts out for IPs and self-signed hosts
 		InsecureSkipVerify: opts.Insecure,
 	})
 	log.Debug("sending client hello", "server_name", serverName, "groups", groupNames(groups),
@@ -181,7 +181,7 @@ func groupNames(groups []tls.CurveID) []string {
 }
 
 // parseTarget turns a URL, host, host:port, or IP into a dial address and the
-// host to verify the certificate against.
+// host to verify the certificate against
 func parseTarget(target string) (addr, host string, err error) {
 	s := strings.TrimSpace(target)
 	if s == "" {
@@ -200,7 +200,7 @@ func parseTarget(target string) (addr, host string, err error) {
 			}
 		}
 	} else {
-		// Drop any path pasted without a scheme.
+		// Drop any path pasted without a scheme
 		if i := strings.IndexAny(s, "/?#"); i >= 0 {
 			s = s[:i]
 		}
@@ -220,7 +220,7 @@ func parseTarget(target string) (addr, host string, err error) {
 }
 
 // shortErr unwraps the dial wrapper Go adds and rewrites the common failures
-// into something a person can act on.
+// into something a person can act on
 func shortErr(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timed out"

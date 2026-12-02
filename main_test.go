@@ -9,9 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bschaatsbergen/quack/internal/probe"
 	"github.com/bschaatsbergen/quack/internal/tlstest"
-
+	"github.com/bschaatsbergen/quack/internal/view"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -23,7 +22,21 @@ func runQuack(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	return code, out.String(), errOut.String()
 }
 
-// run
+// requireJSONLines fails unless every line of s is a JSON object, and returns
+// the objects
+func requireJSONLines(t *testing.T, s string) []map[string]any {
+	t.Helper()
+	require.NotEmpty(t, s)
+	var lines []map[string]any
+	for line := range strings.Lines(s) {
+		var m map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &m), line)
+		lines = append(lines, m)
+	}
+	return lines
+}
+
+// exit status
 
 func TestRunExitsZeroWhenAllPQC(t *testing.T) {
 	code, _, _ := runQuack(t, "-k", tlstest.Server(t, tls.X25519MLKEM768))
@@ -39,6 +52,8 @@ func TestRunExitsTwoWhenAnyFails(t *testing.T) {
 	code, _, _ := runQuack(t, "-k", tlstest.Server(t, tls.X25519), "https://")
 	assert.Equal(t, 2, code)
 }
+
+// human output
 
 func TestRunPrintsPQCLine(t *testing.T) {
 	addr := tlstest.Server(t, tls.X25519MLKEM768)
@@ -63,17 +78,35 @@ func TestRunKeepsArgumentOrder(t *testing.T) {
 	assert.Regexp(t, `^NO PQC .*\nPQC `, stdout)
 }
 
-func TestRunPrintsJSONLines(t *testing.T) {
-	addr := tlstest.Server(t, tls.X25519MLKEM768)
-	_, stdout, _ := runQuack(t, "-k", "-json", addr)
-	var r probe.Result
-	require.NoError(t, json.Unmarshal([]byte(stdout), &r))
-	assert.Equal(t, probe.Result{Target: addr, Addr: addr, Verdict: probe.PQC, Group: "X25519MLKEM768", Version: "TLS 1.3", Cipher: r.Cipher}, r)
+func TestRunWithoutDebugLogsNothing(t *testing.T) {
+	_, _, stderr := runQuack(t, "-k", tlstest.Server(t))
+	assert.Empty(t, stderr)
+}
+
+// help, version, errors, easter egg
+
+func TestRunShortHelp(t *testing.T) {
+	code, stdout, stderr := runQuack(t, "-h")
+	assert.Equal(t, 0, code)
+	assert.Equal(t, view.Duck+"\n"+usage, stdout)
+	assert.Empty(t, stderr)
+}
+
+func TestRunLongHelp(t *testing.T) {
+	code, stdout, _ := runQuack(t, "--help")
+	assert.Equal(t, 0, code)
+	assert.Equal(t, view.Duck+"\n"+usage, stdout)
+}
+
+func TestRunHelpAfterTarget(t *testing.T) {
+	code, stdout, _ := runQuack(t, "example.com", "-h")
+	assert.Equal(t, 0, code)
+	assert.Equal(t, view.Duck+"\n"+usage, stdout)
 }
 
 func TestRunWithoutTargetsPrintsHelp(t *testing.T) {
 	_, stdout, stderr := runQuack(t)
-	assert.Equal(t, duck+"\n"+usage, stdout)
+	assert.Equal(t, view.Duck+"\n"+usage, stdout)
 	assert.Empty(t, stderr)
 }
 
@@ -82,23 +115,21 @@ func TestRunWithoutTargetsExitsTwo(t *testing.T) {
 	assert.Equal(t, 2, code)
 }
 
-func TestRunShortHelpPrintsUsageToStdout(t *testing.T) {
-	code, stdout, stderr := runQuack(t, "-h")
+func TestRunPrintsVersion(t *testing.T) {
+	code, stdout, _ := runQuack(t, "-version")
 	assert.Equal(t, 0, code)
-	assert.Equal(t, duck+"\n"+usage, stdout)
-	assert.Empty(t, stderr)
+	assert.Equal(t, "quack dev\n", stdout)
 }
 
-func TestRunLongHelpPrintsUsageToStdout(t *testing.T) {
-	code, stdout, _ := runQuack(t, "--help")
-	assert.Equal(t, 0, code)
-	assert.Equal(t, duck+"\n"+usage, stdout)
+func TestRunUnknownFlagExitsTwo(t *testing.T) {
+	code, _, _ := runQuack(t, "-nope")
+	assert.Equal(t, 2, code)
 }
 
-func TestRunHelpAfterTargetPrintsUsage(t *testing.T) {
-	code, stdout, _ := runQuack(t, "example.com", "-h")
-	assert.Equal(t, 0, code)
-	assert.Equal(t, duck+"\n"+usage, stdout)
+func TestRunUnknownFlagNamesIt(t *testing.T) {
+	_, stdout, stderr := runQuack(t, "-nope")
+	assert.Empty(t, stdout)
+	assert.Equal(t, "quack: flag provided but not defined: -nope\nrun quack -h for usage\n", stderr)
 }
 
 func TestRunFlagAfterTarget(t *testing.T) {
@@ -106,37 +137,44 @@ func TestRunFlagAfterTarget(t *testing.T) {
 	assert.Equal(t, 0, code)
 }
 
-func TestRunUnknownFlagNamesIt(t *testing.T) {
-	_, _, stderr := runQuack(t, "-nope")
-	assert.Contains(t, stderr, "quack: flag provided but not defined: -nope")
+func TestRunQuackQuackAnswers(t *testing.T) {
+	code, stdout, _ := runQuack(t, "quack")
+	assert.Equal(t, 0, code)
+	assert.Equal(t, view.Duck+"\nquack! "+view.QuackReply+"\n", stdout)
 }
 
-func TestRunUnknownFlagPrintsUsage(t *testing.T) {
-	_, _, stderr := runQuack(t, "-nope")
-	assert.Contains(t, stderr, usage)
+func TestRunQuackWithPortIsATarget(t *testing.T) {
+	_, stdout, _ := runQuack(t, "-t", "50ms", "quack:1")
+	assert.True(t, strings.HasPrefix(stdout, "ERROR  quack:1 "))
 }
+
+func TestRunQuackAmongTargetsIsATarget(t *testing.T) {
+	_, stdout, _ := runQuack(t, "-t", "50ms", "quack", "https://")
+	assert.True(t, strings.HasPrefix(stdout, "ERROR  quack "))
+}
+
+// -debug
 
 func TestRunDebugLogsHandshake(t *testing.T) {
 	_, _, stderr := runQuack(t, "-k", "-debug", tlstest.Server(t, tls.X25519MLKEM768))
-	assert.Contains(t, stderr, `msg="tls handshake complete"`)
-	assert.Contains(t, stderr, "group=X25519MLKEM768")
+	assert.Contains(t, stderr, " DEBUG tls handshake complete ")
+	assert.Contains(t, stderr, " group=X25519MLKEM768")
 }
 
 func TestRunDebugLogsPeerCertificate(t *testing.T) {
 	_, _, stderr := runQuack(t, "-k", "-debug", tlstest.Server(t))
-	assert.Contains(t, stderr, `msg="peer certificate"`)
-	assert.Contains(t, stderr, `subject="CN=`+tlstest.CommonName+`"`)
+	assert.Contains(t, stderr, " DEBUG peer certificate ")
+	assert.Contains(t, stderr, ` subject="CN=`+tlstest.CommonName+`"`)
 }
 
 func TestRunDebugLogsFailedProbe(t *testing.T) {
 	_, _, stderr := runQuack(t, "-k", "-debug", tlstest.Server(t, tls.X25519))
-	assert.Contains(t, stderr, `msg="tls handshake failed" target=`)
-	assert.Contains(t, stderr, "probe=post-quantum")
+	assert.Regexp(t, `DEBUG tls handshake failed target=\S+ probe=post-quantum `, stderr)
 }
 
 func TestRunDebugLogsVerdict(t *testing.T) {
 	_, _, stderr := runQuack(t, "-k", "-debug", tlstest.Server(t, tls.X25519))
-	assert.Contains(t, stderr, "verdict=not-pqc")
+	assert.Contains(t, stderr, " verdict=not-pqc")
 }
 
 func TestRunDebugKeepsStdoutClean(t *testing.T) {
@@ -145,9 +183,65 @@ func TestRunDebugKeepsStdoutClean(t *testing.T) {
 	assert.Equal(t, "PQC    "+addr+" (X25519MLKEM768, TLS 1.3)\n", stdout)
 }
 
-func TestRunWithoutDebugLogsNothing(t *testing.T) {
-	_, _, stderr := runQuack(t, "-k", tlstest.Server(t))
-	assert.Empty(t, stderr)
+// -json makes everything JSON
+
+func TestRunJSONResult(t *testing.T) {
+	addr := tlstest.Server(t, tls.X25519MLKEM768)
+	_, stdout, _ := runQuack(t, "-k", "-json", addr)
+	lines := requireJSONLines(t, stdout)
+	require.Len(t, lines, 1)
+	assert.Equal(t, addr, lines[0]["target"])
+	assert.Equal(t, "pqc", lines[0]["verdict"])
+	assert.Equal(t, "X25519MLKEM768", lines[0]["group"])
+}
+
+func TestRunJSONResultPerTarget(t *testing.T) {
+	_, stdout, _ := runQuack(t, "-k", "-json", tlstest.Server(t), tlstest.Server(t, tls.X25519))
+	assert.Len(t, requireJSONLines(t, stdout), 2)
+}
+
+func TestRunJSONHelp(t *testing.T) {
+	_, stdout, _ := runQuack(t, "-json", "-h")
+	assert.Equal(t, usage, requireJSONLines(t, stdout)[0]["usage"])
+}
+
+func TestRunJSONWithoutTargetsPrintsHelp(t *testing.T) {
+	_, stdout, _ := runQuack(t, "-json")
+	assert.Equal(t, "help", requireJSONLines(t, stdout)[0]["msg"])
+}
+
+func TestRunJSONVersion(t *testing.T) {
+	_, stdout, _ := runQuack(t, "-json", "-version")
+	assert.Equal(t, "dev", requireJSONLines(t, stdout)[0]["version"])
+}
+
+func TestRunJSONQuack(t *testing.T) {
+	_, stdout, _ := runQuack(t, "-json", "quack")
+	assert.Equal(t, "quack! "+view.QuackReply, requireJSONLines(t, stdout)[0]["msg"])
+}
+
+func TestRunJSONFlagError(t *testing.T) {
+	_, _, stderr := runQuack(t, "-json", "-nope")
+	assert.Equal(t, "flag provided but not defined: -nope", requireJSONLines(t, stderr)[0]["msg"])
+}
+
+func TestRunJSONFlagErrorBeforeJSONFlag(t *testing.T) {
+	_, _, stderr := runQuack(t, "-nope", "--json")
+	assert.Equal(t, "ERROR", requireJSONLines(t, stderr)[0]["level"])
+}
+
+func TestRunJSONDebugLogsAreJSON(t *testing.T) {
+	_, _, stderr := runQuack(t, "-k", "-json", "-debug", tlstest.Server(t))
+	for _, line := range requireJSONLines(t, stderr) {
+		assert.Equal(t, "DEBUG", line["level"])
+	}
+}
+
+func TestRunJSONDebugLogsCarryTarget(t *testing.T) {
+	addr := tlstest.Server(t)
+	_, _, stderr := runQuack(t, "-k", "-json", "-debug", addr)
+	lines := requireJSONLines(t, stderr)
+	assert.Equal(t, addr, lines[len(lines)-1]["target"])
 }
 
 // parseArgs
@@ -193,81 +287,16 @@ func TestUsageListsEveryFlag(t *testing.T) {
 	})
 }
 
-func TestRunUnknownFlagExitsTwo(t *testing.T) {
-	code, _, _ := runQuack(t, "-nope")
-	assert.Equal(t, 2, code)
-}
-
-func TestRunQuackQuackAnswers(t *testing.T) {
-	code, stdout, _ := runQuack(t, "quack")
-	assert.Equal(t, 0, code)
-	assert.Equal(t, duck+"\nquack! 100% post-quantum duck.\n", stdout)
-}
-
-func TestRunQuackWithPortIsATarget(t *testing.T) {
-	_, stdout, _ := runQuack(t, "-t", "50ms", "quack:1")
-	assert.True(t, strings.HasPrefix(stdout, "ERROR  quack:1 "))
-}
-
-func TestRunQuackAmongTargetsIsATarget(t *testing.T) {
-	_, stdout, _ := runQuack(t, "-t", "50ms", "quack", "https://")
-	assert.True(t, strings.HasPrefix(stdout, "ERROR  quack "))
-}
-
-func TestRunPrintsVersion(t *testing.T) {
-	code, stdout, _ := runQuack(t, "-version")
-	assert.Equal(t, 0, code)
-	assert.Equal(t, "quack dev\n", stdout)
-}
-
-// printer
-
-func TestPrinterPlain(t *testing.T) {
-	var buf bytes.Buffer
-	printer{w: &buf}.print(probe.Result{Target: "example.com", Verdict: probe.PQC, Group: "X25519MLKEM768", Version: "TLS 1.3"})
-	assert.Equal(t, "PQC    example.com (X25519MLKEM768, TLS 1.3)\n", buf.String())
-}
-
-func TestPrinterColor(t *testing.T) {
-	var buf bytes.Buffer
-	printer{w: &buf, color: true}.print(probe.Result{Target: "example.com", Verdict: probe.PQC, Group: "X25519MLKEM768", Version: "TLS 1.3"})
-	assert.Equal(t, "\x1b[1;33mPQC   \x1b[0m \x1b[1mexample.com\x1b[0m \x1b[2m(X25519MLKEM768, TLS 1.3)\x1b[0m\n", buf.String())
-}
-
-func TestPrinterNotPQCIsPlainYellow(t *testing.T) {
-	var buf bytes.Buffer
-	printer{w: &buf, color: true}.print(probe.Result{Target: "example.com", Verdict: probe.NotPQC, Group: "X25519", Version: "TLS 1.3"})
-	assert.True(t, strings.HasPrefix(buf.String(), "\x1b[33mNO PQC\x1b[0m"))
-}
-
-func TestPrinterErrorIsDimYellow(t *testing.T) {
-	var buf bytes.Buffer
-	printer{w: &buf, color: true}.print(probe.Result{Target: "example.com", Verdict: probe.Error, Err: "boom"})
-	assert.True(t, strings.HasPrefix(buf.String(), "\x1b[2;33mERROR \x1b[0m"))
-}
-
-func TestPrinterHelpPlain(t *testing.T) {
-	var buf bytes.Buffer
-	printer{w: &buf}.help()
-	assert.Equal(t, duck+"\n"+usage, buf.String())
-}
-
-func TestPrinterHelpColorsDuck(t *testing.T) {
-	var buf bytes.Buffer
-	printer{w: &buf, color: true}.help()
-	assert.True(t, strings.HasPrefix(buf.String(), "\x1b[33m"+duck+"\x1b[0m"))
-}
-
-func TestPrinterHelpColorsHeadings(t *testing.T) {
-	var buf bytes.Buffer
-	printer{w: &buf, color: true}.help()
-	for _, h := range []string{"usage:", "flags:", "exit status:"} {
-		assert.Contains(t, buf.String(), "\x1b[1;33m"+h+"\x1b[0m")
+func TestIsJSONFlag(t *testing.T) {
+	for _, arg := range []string{"-json", "--json", "-json=true", "--json=true"} {
+		assert.True(t, isJSONFlag(arg), arg)
 	}
 }
 
-func TestNewPrinterNoColorForNonTerminal(t *testing.T) {
-	assert.False(t, newPrinter(&bytes.Buffer{}).color)
+func TestIsJSONFlagRejectsOthers(t *testing.T) {
+	for _, arg := range []string{"json", "-json=false", "-jsonx", "example.com"} {
+		assert.False(t, isJSONFlag(arg), arg)
+	}
 }
 
 // buildVersion

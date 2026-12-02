@@ -1,4 +1,4 @@
-// Package tlstest starts loopback servers for tests.
+// Package tlstest starts loopback servers for tests
 package tlstest
 
 import (
@@ -17,12 +17,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// CommonName is the subject common name of the servers' certificates.
+// CommonName is the subject common name of the servers' certificates
 const CommonName = "quack test"
 
 // Server starts a TLS server on loopback that accepts only the given key
-// exchange groups (none means crypto/tls defaults) and returns its address.
-// Its certificate is self-signed.
+// exchange groups (none means crypto/tls defaults) and returns its address;
+// its certificate is self-signed
 func Server(t *testing.T, groups ...tls.CurveID) string {
 	t.Helper()
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
@@ -46,7 +46,7 @@ func Server(t *testing.T, groups ...tls.CurveID) string {
 	return ln.Addr().String()
 }
 
-// Silent starts a TCP server that accepts connections and never answers.
+// Silent starts a TCP server that accepts connections and never answers
 func Silent(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -77,7 +77,7 @@ func Silent(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-// Closed returns a loopback address with nothing listening on it.
+// Closed returns a loopback address with nothing listening on it
 func Closed(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

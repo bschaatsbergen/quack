@@ -19,7 +19,7 @@ linters:
   settings:
     gosec:
       excludes:
-        # -k deliberately sets InsecureSkipVerify; it is opt-in and documented.
+        # -k deliberately sets InsecureSkipVerify; it is opt-in and documented
         - G402
   exclusions:
     presets:
