@@ -174,9 +174,12 @@ func TestCheckRejectsInvalidTarget(t *testing.T) {
 }
 
 func TestCheckReportsRefusedConnection(t *testing.T) {
-	r := check(t.Context(), closedAddr(t), testOpts)
+	addr := closedAddr(t)
+	_, dialErr := net.Dial("tcp", addr) // the wording differs per OS
+	require.Error(t, dialErr)
+	r := check(t.Context(), addr, testOpts)
 	assert.Equal(t, verdictError, r.Verdict)
-	assert.Contains(t, r.Err, "connection refused")
+	assert.Equal(t, shortErr(dialErr), r.Err)
 }
 
 func TestCheckTimesOut(t *testing.T) {
