@@ -454,7 +454,7 @@ func TestRunUnknownFlagExitsTwo(t *testing.T) {
 func TestRunQuackQuackAnswers(t *testing.T) {
 	code, stdout, _ := runQuack(t, "quack")
 	assert.Equal(t, 0, code)
-	assert.Equal(t, duck+"\nquack! that's me, not a website. try: quack bschaatsbergen.com\n", stdout)
+	assert.Equal(t, duck+"\nquack! I'm a duck, not a website.\n", stdout)
 }
 
 func TestRunQuackWithPortIsATarget(t *testing.T) {

@@ -455,5 +455,5 @@ func (p printer) help() {
 // checked as quack:443.
 func (p printer) quack() {
 	fmt.Fprint(p.w, p.paint(yellow, duck), "\n",
-		p.paint(boldYellow, "quack!"), " that's me, not a website. try: quack bschaatsbergen.com\n")
+		p.paint(boldYellow, "quack!"), " I'm a duck, not a website.\n")
 }
