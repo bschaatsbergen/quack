@@ -1,32 +1,363 @@
 package main
 
-import "testing"
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var testOpts = options{timeout: 5 * time.Second, insecure: true}
+
+// newServer starts a TLS server on loopback that accepts only the given key
+// exchange groups (none means crypto/tls defaults) and returns its address.
+func newServer(t *testing.T, groups ...tls.CurveID) string {
+	t.Helper()
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates:     []tls.Certificate{selfSigned(t)},
+		CurvePreferences: groups,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_ = c.(*tls.Conn).Handshake()
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// newSilentServer accepts TCP connections and never answers.
+func newSilentServer(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	var (
+		mu    sync.Mutex
+		conns []net.Conn
+	)
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// closedAddr returns a loopback address with nothing listening on it.
+func closedAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+	return addr
+}
+
+func selfSigned(t *testing.T) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "quack test"},
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+func runQuack(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code = run(t.Context(), args, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+// check
+
+func TestCheckDetectsEachPostQuantumGroup(t *testing.T) {
+	for _, g := range pqGroups {
+		t.Run(g.String(), func(t *testing.T) {
+			r := check(t.Context(), newServer(t, g), testOpts)
+			assert.Equal(t, verdictPQC, r.Verdict)
+			assert.Equal(t, g.String(), r.Group)
+		})
+	}
+}
+
+func TestCheckDetectsEachClassicalGroup(t *testing.T) {
+	for _, g := range classicalGroups {
+		t.Run(g.String(), func(t *testing.T) {
+			r := check(t.Context(), newServer(t, g), testOpts)
+			assert.Equal(t, verdictNotPQC, r.Verdict)
+			assert.Equal(t, g.String(), r.Group)
+		})
+	}
+}
+
+func TestCheckServerDefaultsArePostQuantum(t *testing.T) {
+	r := check(t.Context(), newServer(t), testOpts)
+	assert.Equal(t, verdictPQC, r.Verdict)
+}
+
+func TestCheckReportsVersionAndCipher(t *testing.T) {
+	r := check(t.Context(), newServer(t), testOpts)
+	assert.Equal(t, "TLS 1.3", r.Version)
+	assert.NotEmpty(t, r.Cipher)
+}
+
+func TestCheckReportsDialAddress(t *testing.T) {
+	addr := newServer(t)
+	r := check(t.Context(), addr, testOpts)
+	assert.Equal(t, addr, r.Addr)
+}
+
+func TestCheckLeavesErrorEmptyOnSuccess(t *testing.T) {
+	r := check(t.Context(), newServer(t), testOpts)
+	assert.Empty(t, r.Err)
+}
+
+func TestCheckVerifiesCertificateByDefault(t *testing.T) {
+	r := check(t.Context(), newServer(t), options{timeout: 5 * time.Second})
+	assert.Equal(t, verdictError, r.Verdict)
+	assert.Contains(t, r.Err, "use -k")
+}
+
+func TestCheckRejectsInvalidTarget(t *testing.T) {
+	r := check(t.Context(), "https://", testOpts)
+	assert.Equal(t, verdictError, r.Verdict)
+	assert.Contains(t, r.Err, "no host")
+}
+
+func TestCheckReportsRefusedConnection(t *testing.T) {
+	r := check(t.Context(), closedAddr(t), testOpts)
+	assert.Equal(t, verdictError, r.Verdict)
+	assert.Contains(t, r.Err, "connection refused")
+}
+
+func TestCheckTimesOut(t *testing.T) {
+	r := check(t.Context(), newSilentServer(t), options{timeout: 50 * time.Millisecond, insecure: true})
+	assert.Equal(t, verdictError, r.Verdict)
+	assert.Equal(t, "timed out", r.Err)
+}
+
+func TestCheckHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r := check(ctx, newSilentServer(t), testOpts)
+	assert.Equal(t, verdictError, r.Verdict)
+	assert.Equal(t, "canceled", r.Err)
+}
+
+// setState
+
+func TestSetStateNamesRSAKeyExchange(t *testing.T) {
+	var r result
+	r.setState(tls.ConnectionState{Version: tls.VersionTLS12, CipherSuite: tls.TLS_RSA_WITH_AES_128_GCM_SHA256})
+	assert.Equal(t, "RSA key exchange", r.Group)
+}
+
+func TestSetStateNamesVersionAndCipher(t *testing.T) {
+	var r result
+	r.setState(tls.ConnectionState{Version: tls.VersionTLS12, CipherSuite: tls.TLS_RSA_WITH_AES_128_GCM_SHA256})
+	assert.Equal(t, "TLS 1.2", r.Version)
+	assert.Equal(t, "TLS_RSA_WITH_AES_128_GCM_SHA256", r.Cipher)
+}
+
+// parseTarget
 
 func TestParseTarget(t *testing.T) {
-	tests := []struct {
-		in, addr, sni string
-		wantErr       bool
-	}{
-		{"https://bschaatsbergen.com", "bschaatsbergen.com:443", "bschaatsbergen.com", false},
-		{"https://example.com:8443/path?q=1", "example.com:8443", "example.com", false},
-		{"example.com", "example.com:443", "example.com", false},
-		{"example.com/some/path", "example.com:443", "example.com", false},
-		{"example.com:8443", "example.com:8443", "example.com", false},
-		{"1.1.1.1", "1.1.1.1:443", "", false},
-		{"[2606:4700::1111]:853", "[2606:4700::1111]:853", "", false},
-		{"2606:4700::1111", "[2606:4700::1111]:443", "", false},
-		{"ldaps://ldap.example.com", "ldap.example.com:636", "ldap.example.com", false},
-		{"", "", "", true},
-		{"https://", "", "", true},
+	tests := map[string]struct{ addr, sni string }{
+		"https://bschaatsbergen.com":        {"bschaatsbergen.com:443", "bschaatsbergen.com"},
+		"https://example.com:8443/path?q=1": {"example.com:8443", "example.com"},
+		"  example.com  ":                   {"example.com:443", "example.com"},
+		"example.com":                       {"example.com:443", "example.com"},
+		"example.com/some/path":             {"example.com:443", "example.com"},
+		"example.com?q=1":                   {"example.com:443", "example.com"},
+		"example.com:8443":                  {"example.com:8443", "example.com"},
+		"1.1.1.1":                           {"1.1.1.1:443", ""},
+		"https://1.1.1.1/":                  {"1.1.1.1:443", ""},
+		"[2606:4700::1111]:853":             {"[2606:4700::1111]:853", ""},
+		"[2606:4700::1111]":                 {"[2606:4700::1111]:443", ""},
+		"2606:4700::1111":                   {"[2606:4700::1111]:443", ""},
+		"https://[2606:4700::1111]/":        {"[2606:4700::1111]:443", ""},
+		"unknownscheme://example.com":       {"example.com:443", "example.com"},
 	}
-	for _, tt := range tests {
-		addr, sni, err := parseTarget(tt.in)
-		if (err != nil) != tt.wantErr {
-			t.Errorf("parseTarget(%q) err = %v, wantErr %v", tt.in, err, tt.wantErr)
-			continue
-		}
-		if addr != tt.addr || sni != tt.sni {
-			t.Errorf("parseTarget(%q) = %q, %q; want %q, %q", tt.in, addr, sni, tt.addr, tt.sni)
-		}
+	for in, want := range tests {
+		t.Run(in, func(t *testing.T) {
+			addr, sni, err := parseTarget(in)
+			require.NoError(t, err)
+			assert.Equal(t, want.addr, addr)
+			assert.Equal(t, want.sni, sni)
+		})
 	}
+}
+
+func TestParseTargetUsesSchemePort(t *testing.T) {
+	p, err := net.LookupPort("tcp", "ldaps")
+	if err != nil {
+		t.Skip("no ldaps entry in the services database")
+	}
+	addr, _, err := parseTarget("ldaps://ldap.example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "ldap.example.com:"+strconv.Itoa(p), addr)
+}
+
+func TestParseTargetRejects(t *testing.T) {
+	for _, in := range []string{"", "   ", "https://", "https://:443", ":443", "/path", "http://%zz"} {
+		t.Run(in, func(t *testing.T) {
+			_, _, err := parseTarget(in)
+			assert.Error(t, err)
+		})
+	}
+}
+
+// shortErr
+
+func TestShortErrTimeout(t *testing.T) {
+	assert.Equal(t, "timed out", shortErr(fmt.Errorf("dial: %w", context.DeadlineExceeded)))
+}
+
+func TestShortErrCanceled(t *testing.T) {
+	assert.Equal(t, "canceled", shortErr(context.Canceled))
+}
+
+func TestShortErrCertificateSuggestsInsecure(t *testing.T) {
+	err := &tls.CertificateVerificationError{Err: errors.New("bad cert")}
+	assert.Equal(t, "bad cert (use -k to skip verification)", shortErr(err))
+}
+
+func TestShortErrUnwrapsDialError(t *testing.T) {
+	err := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	assert.Equal(t, "connection refused", shortErr(err))
+}
+
+func TestShortErrPassesThroughOthers(t *testing.T) {
+	assert.Equal(t, "boom", shortErr(errors.New("boom")))
+}
+
+// run
+
+func TestRunExitsZeroWhenAllPQC(t *testing.T) {
+	code, _, _ := runQuack(t, "-k", newServer(t, tls.X25519MLKEM768))
+	assert.Equal(t, 0, code)
+}
+
+func TestRunExitsOneWhenSomeNotPQC(t *testing.T) {
+	code, _, _ := runQuack(t, "-k", newServer(t, tls.X25519MLKEM768), newServer(t, tls.X25519))
+	assert.Equal(t, 1, code)
+}
+
+func TestRunExitsTwoWhenAnyFails(t *testing.T) {
+	code, _, _ := runQuack(t, "-k", newServer(t, tls.X25519), "https://")
+	assert.Equal(t, 2, code)
+}
+
+func TestRunPrintsPQCLine(t *testing.T) {
+	addr := newServer(t, tls.X25519MLKEM768)
+	_, stdout, _ := runQuack(t, "-k", addr)
+	assert.Equal(t, "PQC    "+addr+" (X25519MLKEM768, TLS 1.3)\n", stdout)
+}
+
+func TestRunPrintsNotPQCLine(t *testing.T) {
+	addr := newServer(t, tls.X25519)
+	_, stdout, _ := runQuack(t, "-k", addr)
+	assert.Equal(t, "NO PQC "+addr+" (X25519, TLS 1.3)\n", stdout)
+}
+
+func TestRunPrintsErrorLine(t *testing.T) {
+	_, stdout, _ := runQuack(t, "https://")
+	assert.Equal(t, "ERROR  https:// no host in \"https://\"\n", stdout)
+}
+
+func TestRunKeepsArgumentOrder(t *testing.T) {
+	pq, classical := newServer(t, tls.X25519MLKEM768), newServer(t, tls.X25519)
+	_, stdout, _ := runQuack(t, "-k", classical, pq)
+	assert.Regexp(t, `^NO PQC .*\nPQC `, stdout)
+}
+
+func TestRunPrintsJSONLines(t *testing.T) {
+	addr := newServer(t, tls.X25519MLKEM768)
+	_, stdout, _ := runQuack(t, "-k", "-json", addr)
+	var r result
+	require.NoError(t, json.Unmarshal([]byte(stdout), &r))
+	assert.Equal(t, result{Target: addr, Addr: addr, Verdict: verdictPQC, Group: "X25519MLKEM768", Version: "TLS 1.3", Cipher: r.Cipher}, r)
+}
+
+func TestRunWithoutTargetsPrintsUsage(t *testing.T) {
+	code, stdout, stderr := runQuack(t)
+	assert.Equal(t, 2, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "usage: quack")
+}
+
+func TestRunHelpExitsZero(t *testing.T) {
+	code, _, stderr := runQuack(t, "-h")
+	assert.Equal(t, 0, code)
+	assert.Contains(t, stderr, "exit status:")
+}
+
+func TestRunUnknownFlagExitsTwo(t *testing.T) {
+	code, _, stderr := runQuack(t, "-nope")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, stderr, "flag provided but not defined")
+}
+
+// printer
+
+func TestPrinterPlain(t *testing.T) {
+	var buf bytes.Buffer
+	printer{w: &buf}.print(result{Target: "example.com", Verdict: verdictPQC, Group: "X25519MLKEM768", Version: "TLS 1.3"})
+	assert.Equal(t, "PQC    example.com (X25519MLKEM768, TLS 1.3)\n", buf.String())
+}
+
+func TestPrinterColor(t *testing.T) {
+	var buf bytes.Buffer
+	printer{w: &buf, color: true}.print(result{Target: "example.com", Verdict: verdictPQC, Group: "X25519MLKEM768", Version: "TLS 1.3"})
+	assert.Equal(t, "\x1b[1;32mPQC   \x1b[0m \x1b[1mexample.com\x1b[0m \x1b[2m(X25519MLKEM768, TLS 1.3)\x1b[0m\n", buf.String())
+}
+
+func TestNewPrinterNoColorForNonTerminal(t *testing.T) {
+	assert.False(t, newPrinter(&bytes.Buffer{}).color)
 }
